@@ -334,6 +334,8 @@ def test_main_runs_without_video_by_default(monkeypatch):
         "TELEGRAM_BOT_TOKEN": "fake_bot",
         "TELEGRAM_CHAT_ID": "12345",
         "ENABLE_VIDEO": "false",
+        "LLM_PROVIDER": "openrouter",
+        "OPENROUTER_API_KEY": "fake_llm_key",
     })
 
     mock_drafts = [

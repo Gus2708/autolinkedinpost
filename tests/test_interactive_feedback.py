@@ -712,7 +712,8 @@ def test_handle_video_callback_success(tmp_path, monkeypatch):
         "duration": 22.0,
     }
 
-    with patch("bot.telegram_api_request") as mock_tg, \
+    with patch("bot.shutil.which", return_value="/usr/bin/tool"), \
+         patch("bot.telegram_api_request") as mock_tg, \
          patch("bot.generate_technical_video", return_value=mock_video_res) as mock_gen, \
          patch("bot.send_telegram_video", return_value=True) as mock_send_vid:
 
@@ -752,7 +753,8 @@ def test_handle_video_callback_failure(monkeypatch):
         "error": "Hyperframes CLI timeout",
     }
 
-    with patch("bot.telegram_api_request") as mock_tg, \
+    with patch("bot.shutil.which", return_value="/usr/bin/tool"), \
+         patch("bot.telegram_api_request") as mock_tg, \
          patch("bot.generate_technical_video", return_value=mock_fail_res), \
          patch("bot.send_telegram_video") as mock_send_vid:
 
