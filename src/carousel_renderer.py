@@ -427,6 +427,9 @@ def compose_slide(
         cuerpo = f'<div class="metric">{_rich(title)}</div>'
         if intro:
             cuerpo += f'<p class="metric-note">{_rich(" ".join(intro))}</p>'
+        if bullets:
+            items = "".join(f'<div class="item"><span>{_rich(b)}</span></div>' for b in bullets)
+            cuerpo += f'<div class="items">{items}</div>'
     else:
         if title:
             escala = title_scale(title)
@@ -680,12 +683,6 @@ def generate_native_carousel_pdf(
 
         for attempt in range(1, max_repair_attempts + 1):
             scale_factor = scales_to_try[min(attempt - 1, len(scales_to_try) - 1)]
-
-            # Los temas claros son los que más artefactos de recorte producen en visores
-            # móviles de PDF; si el primer intento falló, mutamos a contraste absoluto.
-            if attempt > 1 and current_system.canvas != "solid":
-                print(f"  • [AUTO-REPARACIÓN #{attempt}] Mutando a 'Linear Midnight' para garantizar pureza del lienzo...")
-                current_system = get_system_by_id("terminal")
 
             if attempt == 1:
                 print(f"  • Renderizando {len(slides)} diapositivas con tema Refero '{current_system.name}' ({current_system.id})...")

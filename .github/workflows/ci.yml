@@ -12,8 +12,8 @@ concurrency:
   cancel-in-progress: true
 jobs:
   quality-and-tests:
-    name: "Python ${{ matrix.python-version }} on ubuntu-latest"
-    runs-on: ubuntu-latest
+    name: "Python ${{ matrix.python-version }} on ubuntu-24.04"
+    runs-on: ubuntu-24.04
 
     strategy:
       fail-fast: false

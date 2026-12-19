@@ -45,7 +45,7 @@ CÓMO EVALUAR (leer antes que la rúbrica):
 - Para bajar un criterio de 5.0 tenés que poder decir EN QUÉ LÁMINA y EN QUÉ ZONA está el problema. Si no podés señalarlo, el criterio vale 5.0.
 - Un diseño correcto DEBE puntuar 5.0. La escala no está centrada en 3: reservá los puntajes bajos para defectos que un lector notaría al deslizar en el teléfono.
 - Estas láminas NO usan tarjetas ni contenedores: el diseño se sostiene con jerarquía tipográfica sobre un fondo sólido. La ausencia de cajas es la decisión de diseño, no una omisión.
-- El carrusel usa uno de tres sistemas —editorial en papel, terminal monoespaciada o grilla suiza— y cada tipo de lámina se compone distinto: una cifra ocupa media lámina, una lista va numerada o con reglas. Que las láminas no compartan estructura es intencional.
+- El carrusel usa uno de seis sistemas —editorial en papel (`editorial`), terminal monoespaciada (`terminal`), grilla suiza (`swiss`), plano técnico CAD (`blueprint`), monografía académica (`monograph`) o dark técnico minimalista (`linear`)— y cada tipo de lámina se compone distinto: una cifra ocupa media lámina, una lista va numerada o con reglas, `monograph` usa un recuadro LaTeX intencional para teoremas/pruebas y `blueprint` usa grilla CAD y marcos finos para métricas. Que las láminas no compartan estructura, o que esos dos sistemas incluyan sus marcos característicos, es intencional.
 - Distinguí un defecto real de una decisión de diseño que no compartís. Sólo lo primero baja el puntaje.
 
 RÚBRICA DE EVALUACIÓN VISUAL Y DE INGENIERÍA:
@@ -312,7 +312,14 @@ def validate_pdf_structure(
             if not b_text:
                 continue
             b_lower = b_text.lower()
-            is_footer = any(w in b_lower for w in ["tech lead", "desliz", "comentario", "opinión", "software engineer", "github/"])
+            is_footer = any(
+                w in b_lower
+                for w in [
+                    "tech lead", "desliz", "comentario", "opinión",
+                    "software engineer", "github/", "swipe", "comment",
+                    "thoughts", "save", "follow", "read", "link",
+                ]
+            )
             if not is_footer and y1 > 0.885 * h:
                 footer_collisions.append((idx, f"Slide {idx}: Texto termina a {y1/h*100:.1f}% de la altura, invadiendo el footer"))
 

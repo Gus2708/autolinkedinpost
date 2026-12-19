@@ -184,3 +184,39 @@ class TestOpenRouterResolution:
         assert len(captured_payloads) == 2
         # El segundo payload debe haber adaptado max_tokens al saldo disponible (1800 - 50 = 1750)
         assert captured_payloads[1]["max_tokens"] == 1750
+
+
+def test_call_anthropic_returns_empty_on_non_2xx(monkeypatch):
+    from src.llm_client import _call_anthropic
+
+    class FakeErrorRes:
+        ok = False
+        status_code = 400
+        text = '{"error":{"message":"invalid model"}}'
+
+        def json(self):
+            return {"error": {"message": "invalid model"}}
+
+    monkeypatch.setattr("src.llm_client._request_with_retries", lambda *a, **kw: FakeErrorRes())
+    text, model = _call_anthropic("hi", "sys", "fake-key", "claude-test")
+    assert text == ""
+    assert model == "claude-test"
+
+
+def test_gemini_model_does_not_leak_to_other_providers(monkeypatch):
+    from src.llm_client import PROVIDER_DEFAULT_MODELS, generate_llm_text
+
+    captured = {}
+
+    def fake_openai(prompt, sys_inst, key, base_url, model, temp, extra_headers=None):
+        captured["model"] = model
+        return "ok", model
+
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-2.5-flash")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "fake-key")
+    monkeypatch.setattr("src.llm_client._call_openai_compatible", fake_openai)
+
+    _, used = generate_llm_text("hi", provider="openrouter")
+    assert captured["model"] == PROVIDER_DEFAULT_MODELS["openrouter"]
+    assert used == PROVIDER_DEFAULT_MODELS["openrouter"]

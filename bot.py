@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import math
 import os
 import re
+import shutil
 import sys
 import threading
 import time
@@ -35,7 +36,9 @@ from src.repo_analyzer import (
 from src.telegram_notifier import (
     build_approval_keyboard,
     send_single_project_draft,
+    send_telegram_video,
 )
+from src.video_renderer import generate_technical_video
 
 
 PAGE_SIZE = 5
@@ -185,7 +188,7 @@ def handle_menu_command(
     text = (
         f"🚀 <b>Portafolio de Repositorios ({total} encontrados)</b>\n\n"
         f"Seleccioná un proyecto de <code>@{html.escape(username)}</code> para generar su <b>Post de LinkedIn (Estrategia 2026)</b>, "
-        f"su <b>Primer Comentario</b> y su <b>Carrusel Nativo 4:5 (Refero / WebGL)</b>:\n"
+        f"su <b>Primer Comentario</b> y su <b>Carrusel Nativo 4:5 (HTML/CSS)</b>:\n"
     )
 
     telegram_api_request(bot_token, "sendMessage", {
@@ -651,15 +654,174 @@ def handle_approval_callback(
             }
 
         AWAITING_FEEDBACK_CACHE[chat_id] = draft
+        active_provider = (os.getenv("LLM_PROVIDER") or detect_provider()).upper()
         prompt_text = (
             "✏️ <b>Modo Feedback Activo:</b>\n"
             "Escribí en tu próximo mensaje qué querés cambiar, agregar o ajustar de este post.\n\n"
-            "Claude Sonnet 4.5 va a re-elaborar el texto aplicando exactamente tus indicaciones y te volverá a mostrar el borrador con los botones de aprobación.\n"
+            f"El modelo configurado ({html.escape(active_provider)}) va a re-elaborar el texto aplicando exactamente tus indicaciones y te volverá a mostrar el borrador con los botones de aprobación.\n"
             "<i>(Envía /cancelar para salir sin cambios)</i>"
         )
         telegram_api_request(bot_token, "sendMessage", {
             "chat_id": chat_id,
             "text": prompt_text,
+            "parse_mode": "HTML",
+        })
+
+
+def handle_video_callback(
+    bot_token: str,
+    chat_id: int,
+    callback_id: str,
+    target_id: str,
+    message_text: Optional[str] = None,
+    gh_token: Optional[str] = None,
+) -> None:
+    """Gestiona el botón interactivo para compilar y enviar un video técnico MP4 a demanda."""
+    telegram_api_request(bot_token, "answerCallbackQuery", {
+        "callback_query_id": callback_id,
+        "text": "🎬 Iniciando renderizado de video...",
+    })
+
+    telegram_api_request(bot_token, "sendMessage", {
+        "chat_id": chat_id,
+        "text": "🎬 <b>Compilando video técnico MP4 (Hyperframes + GSAP)...</b>\n<i>Extrayendo arquitectura, métricas e interpolaciones. Esto puede tomar unos segundos.</i>",
+        "parse_mode": "HTML",
+    })
+
+    draft = USER_DRAFTS_CACHE.get(chat_id)
+    repo_name = None
+    post_text = None
+    commits = []
+    carousel_script = ""
+    theme_id = None
+    language = "es"
+
+    if draft:
+        repo_name = draft.get("repo_name")
+        post_text = draft.get("post")
+        commits = draft.get("commits", [])
+        carousel_script = draft.get("carousel_script", "")
+        theme_id = draft.get("video_theme") or draft.get("carousel_theme_id")
+        language = draft.get("language", "es")
+
+    if not post_text and message_text:
+        post_text = extract_post_from_telegram_message(message_text)
+
+    if not repo_name:
+        if message_text:
+            match = re.search(r"Proyecto(?:\s*\[\d+/\d+\])?:\s*(?:<code>)?([^<\n\r]+)(?:</code>)?", message_text)
+            if match:
+                repo_name = match.group(1).strip()
+        if not repo_name and target_id and not target_id.startswith("draft_"):
+            repo_name = target_id.replace("_", "/")
+        if not repo_name:
+            repo_name = "proyecto"
+
+    # Si no tenemos commits en el cache, intentar extraerlos
+    if not commits and repo_name and repo_name != "proyecto":
+        try:
+            from src.repo_analyzer import fetch_repository_deep_context
+            ctx = fetch_repository_deep_context(repo_name, token=gh_token)
+            commits = ctx.get("commits", [])
+        except Exception:
+            commits = []
+
+    # Pre-check external video tooling availability (e.g. Render Python runtime lacks Node/FFmpeg)
+    has_video_cli = bool(shutil.which("hyperframes") or shutil.which("npx"))
+    has_ffmpeg = bool(shutil.which("ffmpeg"))
+    if not has_video_cli or not has_ffmpeg:
+        missing = []
+        if not has_video_cli:
+            missing.append("Hyperframes CLI / npx")
+        if not has_ffmpeg:
+            missing.append("FFmpeg")
+        missing_str = ", ".join(missing)
+        telegram_api_request(bot_token, "sendMessage", {
+            "chat_id": chat_id,
+            "text": (
+                "⚠️ <b>La generación de video a demanda no está disponible en este entorno.</b>\n"
+                f"<i>Faltan dependencias del sistema: {html.escape(missing_str)}.</i>\n"
+                "💡 <i>Usá el workflow de GitHub Actions con la opción <code>video: true</code> para compilar el MP4.</i>"
+            ),
+            "parse_mode": "HTML",
+        })
+        return
+
+    # Renderizar video
+    try:
+        video_res = generate_technical_video(
+            project_name=repo_name,
+            commits=commits,
+            carousel_script=carousel_script,
+            post_text=post_text,
+            theme_id=theme_id,
+            language=language,
+        )
+    except Exception as e:
+        video_res = {"success": False, "error": str(e)}
+
+    if video_res.get("success") and video_res.get("video_bytes"):
+        video_bytes = video_res["video_bytes"]
+        clean_video_filename = f"video_{repo_name.replace('/', '_')}.mp4"
+        theme_name = video_res.get("theme_name") or "Técnico"
+        dur = video_res.get("duration", 20.0)
+
+        # Cache en disco para publicación posterior
+        try:
+            os.makedirs("data", exist_ok=True)
+            with open(os.path.join("data", f"latest_video_{chat_id}.mp4"), "wb") as f:
+                f.write(video_bytes)
+        except Exception:
+            pass
+
+        # Actualizar cache en memoria
+        if draft:
+            draft["video_bytes"] = video_bytes
+            draft["video_metadata"] = video_res
+            USER_DRAFTS_CACHE[chat_id] = draft
+        else:
+            USER_DRAFTS_CACHE[chat_id] = {
+                "repo_name": repo_name,
+                "post": post_text,
+                "video_bytes": video_bytes,
+                "video_metadata": video_res,
+                "language": language,
+            }
+
+        # Si Publora está configurado y hay post_text, sincronizar nuevo borrador con video
+        selector = BackendSelector()
+        if selector.active_backend == "publora" and post_text:
+            try:
+                new_draft = selector.create_draft(
+                    text=post_text,
+                    pdf_bytes=draft.get("pdf_bytes") if draft else None,
+                    video_bytes=video_bytes,
+                )
+                new_id = new_draft.get("id")
+                if new_id:
+                    USER_DRAFTS_CACHE[chat_id]["draft_id"] = new_id
+            except Exception as e:
+                print(f"[WARN] No se pudo sincronizar el video con Publora: {e}")
+
+        caption = (
+            f"🎬 <b>Video Técnico listo:</b> <code>{html.escape(repo_name)}</code>\n"
+            f"🎨 <b>Estilo:</b> {html.escape(theme_name)} ({dur:.0f}s)\n\n"
+            "💡 <i>¡Video generado a demanda! Ya quedó asociado a este borrador. Al presionar <b>🚀 Publicar en LinkedIn</b> se publicará con el video.</i>"
+        )
+
+        send_telegram_video(
+            bot_token=bot_token,
+            chat_id=str(chat_id),
+            video_bytes=video_bytes,
+            filename=clean_video_filename,
+            caption=caption,
+            duration=int(round(dur)),
+        )
+    else:
+        err = video_res.get("error", "Error desconocido durante la compilación del video.")
+        telegram_api_request(bot_token, "sendMessage", {
+            "chat_id": chat_id,
+            "text": f"⚠️ <b>No se pudo generar el video para <code>{html.escape(repo_name)}</code>:</b>\n<i>{html.escape(str(err))}</i>\n\n💡 <i>Verificá que Hyperframes CLI y FFmpeg estén disponibles en el entorno.</i>",
             "parse_mode": "HTML",
         })
 
@@ -691,6 +853,17 @@ def handle_callback_query(
 
     if data.startswith("feedb_"):
         handle_approval_callback(bot_token, chat_id, cb_id, "feedb", data.split("_", 1)[1], message_text=message_text)
+        return
+
+    if data.startswith("vid_"):
+        handle_video_callback(
+            bot_token=bot_token,
+            chat_id=chat_id,
+            callback_id=cb_id,
+            target_id=data.split("_", 1)[1],
+            message_text=message_text,
+            gh_token=gh_token,
+        )
         return
 
     telegram_api_request(bot_token, "answerCallbackQuery", {"callback_query_id": cb_id})
@@ -734,7 +907,7 @@ def handle_callback_query(
         repo_full_name = selected_repo["full_name"]
         lang = "en" if is_english else "es"
         provider = os.getenv("LLM_PROVIDER") or detect_provider()
-        model_name = os.getenv("LLM_MODEL") or os.getenv("GEMINI_MODEL")
+        model_name = os.getenv("LLM_MODEL") or (os.getenv("GEMINI_MODEL") if provider.strip().lower() == "gemini" else None)
 
         # 1. Notificar inicio de análisis
         if is_english:
@@ -825,6 +998,9 @@ def handle_callback_query(
             "humanizer_qc": showcase.get("humanizer_qc"),
             "language": lang,
             "draft_id": draft_id,
+            "commits": repo_context.get("commits", []) if repo_context else [],
+            "carousel_theme_id": theme.id if carousel_script and "theme" in locals() else None,
+            "video_theme": theme.id if carousel_script and "theme" in locals() else None,
         }
 
         # Combinar botón de idioma con botones de aprobación de publicación
@@ -876,9 +1052,13 @@ def handle_user_text_message(
             return
 
         draft = AWAITING_FEEDBACK_CACHE.pop(chat_id)
+        active_provider = (os.getenv("LLM_PROVIDER") or detect_provider()).upper()
+        configured_model = os.getenv("LLM_MODEL") or (
+            os.getenv("GEMINI_MODEL") if active_provider == "GEMINI" else None
+        )
         telegram_api_request(bot_token, "sendMessage", {
             "chat_id": chat_id,
-            "text": "⏳ <b>Aplicando tu feedback con Claude Sonnet 4.5...</b>",
+            "text": f"⏳ <b>Aplicando tu feedback con {html.escape(active_provider)}...</b>",
             "parse_mode": "HTML",
         })
 
@@ -888,14 +1068,35 @@ def handle_user_text_message(
                 user_feedback=raw_text,
                 repo_name=draft.get("repo_name", "proyecto"),
                 language=draft.get("language", "es"),
+                model_name=configured_model,
             )
             draft["post"] = refined["post"]
             draft["humanizer_qc"] = refined.get("humanizer_qc")
-            draft["used_model"] = refined.get("used_model", "Claude Sonnet 4.5")
+            draft["used_model"] = refined.get("used_model") or configured_model or active_provider
+
+            # Invalidate or refresh Publora draft so publishing never sends stale pre-feedback text
+            draft["draft_id"] = None
+            selector = BackendSelector()
+            if selector.active_backend == "publora":
+                try:
+                    new_draft = selector.create_draft(
+                        text=draft["post"],
+                        pdf_bytes=draft.get("pdf_bytes"),
+                        video_bytes=draft.get("video_bytes"),
+                    )
+                    if new_draft.get("id"):
+                        draft["draft_id"] = new_draft["id"]
+                except Exception as pub_err:
+                    print(f"[WARN] Could not refresh Publora draft after feedback: {pub_err}")
+
             USER_DRAFTS_CACHE[chat_id] = draft
 
             # Re-enviar paquete completo actualizado con botones de aprobación
-            approval_kb = build_approval_keyboard(draft.get("repo_name", "proyecto"))
+            approval_kb = build_approval_keyboard(
+                draft.get("repo_name", "proyecto"),
+                draft_id=draft.get("draft_id"),
+                has_video=bool(draft.get("video_bytes")),
+            )
             send_single_project_draft(
                 bot_token=bot_token,
                 chat_id=str(chat_id),
@@ -904,7 +1105,7 @@ def handle_user_text_message(
                 first_comment=draft.get("first_comment", ""),
                 carousel_script=draft.get("carousel_script", ""),
                 quality_score=draft.get("quality_score", 5.0),
-                model_name=draft.get("used_model", "Claude Sonnet 4.5"),
+                model_name=draft.get("used_model") or active_provider,
                 reply_markup=approval_kb,
                 project_index=1,
                 total_projects=1,
@@ -912,6 +1113,8 @@ def handle_user_text_message(
                 pdf_qc=draft.get("pdf_qc"),
                 humanizer_qc=draft.get("humanizer_qc"),
                 quality_evaluated=True,
+                video_bytes=draft.get("video_bytes"),
+                video_metadata=draft.get("video_metadata"),
             )
         except Exception as e:
             telegram_api_request(bot_token, "sendMessage", {

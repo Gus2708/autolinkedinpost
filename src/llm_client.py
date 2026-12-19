@@ -348,6 +348,9 @@ def _call_anthropic(
     res = _request_with_retries(endpoint, headers, payload, "Anthropic")
     if res is None:
         return "", model
+    if not res.ok:
+        print(f"[ERROR] Anthropic HTTP {res.status_code}: {res.text[:300]}")
+        return "", model
 
     try:
         data = res.json()
@@ -621,7 +624,8 @@ def generate_llm_text(
     Retorna: (texto_generado, modelo_utilizado)
     """
     prov = (provider or detect_provider()).strip().lower()
-    chosen_model = model or os.getenv("LLM_MODEL") or os.getenv("GEMINI_MODEL") or PROVIDER_DEFAULT_MODELS.get(prov, "")
+    env_model = os.getenv("LLM_MODEL") or (os.getenv("GEMINI_MODEL") if prov == "gemini" else None)
+    chosen_model = model or env_model or PROVIDER_DEFAULT_MODELS.get(prov, "")
 
     res_text = ""
     used_model = chosen_model

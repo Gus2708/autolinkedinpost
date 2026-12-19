@@ -557,7 +557,16 @@ def _run_quality_gate(
         )
         refined_post = _extract_refined_post(refined_raw)
         if refined_post:
+            qc_pkg, refined_h_qc = process_and_enforce_humanizer_qc(
+                {"post": refined_post},
+                language=post_data.get("language", "es"),
+                api_key=api_key,
+                provider=provider,
+                preferred_model=generator_model,
+            )
+            refined_post = qc_pkg.get("post", refined_post)
             post_data["post"] = refined_post
+            post_data["humanizer_qc"] = refined_h_qc
             eval_result = evaluate_linkedin_post(refined_post, api_key, repo_context_text, provider=provider)
             post_data["quality_score"] = eval_result.get("overall_score", 0.0)
             post_data["quality_evaluated"] = eval_result.get("evaluated", True)
@@ -794,12 +803,14 @@ INSTRUCCIONES DE REFINAMIENTO:
 
 Devuelve ÚNICAMENTE el texto final completo del post de LinkedIn refinado, sin explicaciones ni markdown envolvente."""
 
+    sys_inst = SYSTEM_INSTRUCTION_EN if language == "en" else SYSTEM_INSTRUCTION_ES
     refined_text, used_model = generate_llm_text(
         prompt=prompt,
-        model_name=model_name,
-        api_key=api_key,
+        system_instruction=sys_inst,
+        temperature=0.3,
         provider=provider,
-        timeout=60,
+        model=model_name,
+        api_key=api_key,
     )
 
     refined_text = (refined_text or original_post).strip()

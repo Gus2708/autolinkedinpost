@@ -103,3 +103,32 @@ class TestPostGeneratorEndToEndIntegration:
         assert result["repo_name"] == TEST_REPO
 
 
+def test_quality_gate_runs_humanizer_qc_after_refinement(monkeypatch):
+    from src.post_generator import _run_quality_gate
+
+    post_data = {
+        "post": "Draft inicial.",
+        "language": "en",
+    }
+
+    eval_calls = []
+
+    def fake_eval(post_text, api_key, repo_context, provider=None):
+        eval_calls.append(post_text)
+        if len(eval_calls) == 1:
+            return {"overall_score": 2.5, "passed": False, "actionable_feedback": "Be more specific."}
+        return {"overall_score": 4.8, "passed": True, "actionable_feedback": ""}
+
+    monkeypatch.setattr("src.post_generator.evaluate_linkedin_post", fake_eval)
+    monkeypatch.setattr(
+        "src.post_generator.generate_llm_text",
+        lambda **kwargs: ("=== LINKEDIN_POST ===\nWe decided to leverage Redis to streamline reads.", "mock-model"),
+    )
+
+    out = _run_quality_gate(post_data, "fake-key", "mock-model", "feat: redis", "sys", provider="openrouter")
+    assert "leverage" not in out["post"].lower()
+    assert "streamline" not in out["post"].lower()
+    assert "humanizer_qc" in out
+    assert out["quality_score"] == 4.8
+
+

@@ -322,4 +322,61 @@ def test_telegram_notifier_caches_video_on_send(monkeypatch, tmp_path):
     assert any(v == dummy_video for v in written_files.values())
 
 
+def test_main_runs_without_video_by_default(monkeypatch):
+    from unittest.mock import MagicMock
+    from main import main as run_main
+    from src.linkedin import BackendSelector
+
+    monkeypatch.setattr("sys.argv", ["main.py", "--mock", "--lang", "es"])
+    monkeypatch.setattr("os.environ", {
+        "PUBLORA_API_KEY": "fake_key",
+        "LINKEDIN_PLATFORM_ID": "fake_platform",
+        "TELEGRAM_BOT_TOKEN": "fake_bot",
+        "TELEGRAM_CHAT_ID": "12345",
+        "ENABLE_VIDEO": "false",
+    })
+
+    mock_drafts = [
+        {
+            "repo_name": "empresa/carousel-only",
+            "post": "Post content without video",
+            "first_comment": "First comment",
+            "carousel_script": "Slide 1...",
+        }
+    ]
+    monkeypatch.setattr("main.generate_posts_by_project", lambda *a, **k: mock_drafts)
+    monkeypatch.setattr(
+        "main.generate_native_carousel_pdf",
+        lambda *a, **k: (b"%PDF-carousel-only", None, None, {"visual_audited": True, "overall_score": 4.8}),
+    )
+
+    mock_gen_video = MagicMock()
+    monkeypatch.setattr("main.generate_technical_video", mock_gen_video)
+
+    mock_create_draft = MagicMock(return_value={"id": "post_grp_pdf_999", "status": "draft", "backend": "publora"})
+    monkeypatch.setattr(BackendSelector, "create_draft", mock_create_draft)
+
+    mock_send_telegram = MagicMock(return_value=True)
+    monkeypatch.setattr("main.send_telegram_project_drafts", mock_send_telegram)
+
+    run_main()
+
+    # Video generator must NOT be called
+    mock_gen_video.assert_not_called()
+
+    # Draft precreated with carousel PDF and video_bytes=None
+    assert mock_create_draft.call_count == 1
+    call_kwargs = mock_create_draft.call_args.kwargs
+    assert call_kwargs["text"] == "Post content without video"
+    assert call_kwargs["pdf_bytes"] == b"%PDF-carousel-only"
+    assert call_kwargs.get("video_bytes") is None
+
+    # Draft sent to Telegram has no video_bytes
+    assert mock_send_telegram.call_count == 1
+    sent_drafts = mock_send_telegram.call_args.kwargs["drafts"]
+    assert sent_drafts[0].get("draft_id") == "post_grp_pdf_999"
+    assert sent_drafts[0].get("video_bytes") is None
+
+
+
 

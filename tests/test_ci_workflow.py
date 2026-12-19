@@ -51,3 +51,19 @@ def test_daily_workflow_includes_publora_secrets_and_valid_syntax():
         'daily_linkedin_post.yml debe inyectar LINKEDIN_PLATFORM_ID para persistencia de carruseles'
     )
 
+
+def test_workflows_pin_ubuntu_2404_and_avoid_hardcoded_urls():
+    daily = Path('.github/workflows/daily_linkedin_post.yml').read_text(encoding='utf-8')
+    ci = Path('.github/workflows/ci.yml').read_text(encoding='utf-8')
+
+    assert 'runs-on: ubuntu-24.04' in daily
+    assert 'runs-on: ubuntu-latest' not in daily
+    assert 'playwright-ubuntu-24.04-' in daily
+    assert 'hyperframes@' in daily
+    assert 'onrender.com' not in daily
+    assert 'RENDER_KEEPALIVE_URL' in daily
+
+    assert 'runs-on: ubuntu-24.04' in ci
+    assert 'runs-on: ubuntu-latest' not in ci
+
+

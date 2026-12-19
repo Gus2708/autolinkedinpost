@@ -286,8 +286,8 @@ def send_telegram_video(
     video_bytes: bytes,
     filename: str = "video.mp4",
     caption: str = "",
-    width: int = 1920,
-    height: int = 1080,
+    width: int = 1080,
+    height: int = 1350,
     duration: int = 20,
     supports_streaming: bool = True,
     reply_markup: Optional[Dict[str, Any]] = None,
@@ -390,7 +390,7 @@ def send_single_project_draft(
         post_rows = []
         comment_rows = []
         for row in reply_markup["inline_keyboard"]:
-            if any(btn.get("callback_data", "").startswith(("publi_", "feedb_")) for btn in row):
+            if any(btn.get("callback_data", "").startswith(("publi_", "feedb_", "vid_")) for btn in row):
                 post_rows.append(row)
             else:
                 comment_rows.append(row)
@@ -463,34 +463,6 @@ def send_single_project_draft(
             filename=clean_filename,
             caption=caption_text,
         ) and delivered
-
-    # 4. Si hay video técnico MP4 compilado, guardarlo en caché de disco y enviarlo para reproducción directa
-    if video_bytes:
-        try:
-            os.makedirs("data", exist_ok=True)
-            with open(os.path.join("data", f"latest_video_{chat_id}.mp4"), "wb") as f:
-                f.write(video_bytes)
-        except Exception:
-            pass
-
-        clean_video_filename = f"video_{repo_name.replace('/', '_')}.mp4"
-        video_caption = f"🎬 <b>Video Técnico listo para publicar:</b> <code>{safe_repo}</code>"
-        if video_metadata:
-            theme_name = video_metadata.get("theme_name")
-            if theme_name:
-                video_caption += f"\n🎨 <b>Estilo:</b> {html.escape(theme_name)}"
-            dur = video_metadata.get("duration")
-            if dur:
-                video_caption += f" ({dur:.0f}s)"
-        video_caption += "\n💡 <i>Optimizado para reclutadores técnicos y EMs.</i>"
-        delivered = send_telegram_video(
-            bot_token=bot_token,
-            chat_id=chat_id,
-            video_bytes=video_bytes,
-            filename=clean_video_filename,
-            caption=video_caption,
-        ) and delivered
-
     elif pdf_qc and pdf_qc.get("generation_failed"):
         # Sin este aviso el bot anuncia "compilando carrusel" y después entrega el post
         # sin PDF y sin explicación, así que un fallo de render se lee como si nunca se
@@ -508,6 +480,36 @@ def send_single_project_draft(
             delivered = _send_safe_html_message(
                 bot_token, chat_id, f"<pre>{html.escape(carousel_script)}</pre>"
             ) and delivered
+
+    # 4. Si hay video técnico MP4 compilado, guardarlo en caché de disco y enviarlo para reproducción directa
+    if video_bytes:
+        try:
+            os.makedirs("data", exist_ok=True)
+            with open(os.path.join("data", f"latest_video_{chat_id}.mp4"), "wb") as f:
+                f.write(video_bytes)
+        except Exception:
+            pass
+
+        clean_video_filename = f"video_{repo_name.replace('/', '_')}.mp4"
+        video_caption = f"🎬 <b>Video Técnico listo para publicar:</b> <code>{safe_repo}</code>"
+        video_duration = 20
+        if video_metadata:
+            theme_name = video_metadata.get("theme_name")
+            if theme_name:
+                video_caption += f"\n🎨 <b>Estilo:</b> {html.escape(theme_name)}"
+            dur = video_metadata.get("duration")
+            if dur:
+                video_duration = int(round(dur))
+                video_caption += f" ({dur:.0f}s)"
+        video_caption += "\n💡 <i>Optimizado para reclutadores técnicos y EMs.</i>"
+        delivered = send_telegram_video(
+            bot_token=bot_token,
+            chat_id=chat_id,
+            video_bytes=video_bytes,
+            filename=clean_video_filename,
+            caption=video_caption,
+            duration=video_duration,
+        ) and delivered
 
     if not delivered:
         print(f"[WARN] La entrega a Telegram de {repo_name} falló parcial o totalmente.")
@@ -537,7 +539,12 @@ def send_telegram_project_drafts(
     all_success = True
     for i, draft in enumerate(drafts, start=1):
         repo = draft.get("repo_name", "proyecto")
-        approval_kb = build_approval_keyboard(repo, draft_id=draft.get("draft_id"))
+        has_video = bool(draft.get("video_bytes"))
+        approval_kb = build_approval_keyboard(
+            repo,
+            draft_id=draft.get("draft_id"),
+            has_video=has_video,
+        )
         success = send_single_project_draft(
             bot_token=bot_token,
             chat_id=chat_id,
@@ -566,13 +573,17 @@ def send_telegram_project_drafts(
 def build_approval_keyboard(
     repo_name: str,
     draft_id: Optional[str] = None,
+    has_video: bool = False,
 ) -> Dict[str, Any]:
-    """Construye los botones interactivos de aprobación y feedback para Telegram."""
+    """Construye los botones interactivos de aprobación, feedback y generación de video para Telegram."""
     if draft_id:
         draft_key = str(draft_id) if str(draft_id).startswith("draft_") else f"draft_{draft_id}"
         d_id = draft_key[:55]
     else:
         d_id = repo_name.replace("/", "_")[:32]
+
+    video_text = "🎬 Regenerar Video" if has_video else "🎬 Generar Video"
+
     return {
         "inline_keyboard": [
             [
@@ -584,7 +595,13 @@ def build_approval_keyboard(
                     "text": "✏️ Ajustar / Feedback",
                     "callback_data": f"feedb_{d_id}",
                 },
-            ]
+            ],
+            [
+                {
+                    "text": video_text,
+                    "callback_data": f"vid_{d_id}",
+                },
+            ],
         ]
     }
 

@@ -764,3 +764,45 @@ class TestTextOverlapDetection:
 
     def test_an_empty_page_has_no_overlaps(self):
         assert find_text_overlaps(self._pagina([])) == []
+
+
+def test_english_footer_cues_do_not_trigger_collision():
+    import fitz
+    from src.pdf_evaluator import validate_pdf_structure
+
+    doc = fitz.open()
+    for i in range(6):
+        page = doc.new_page(width=810, height=1013)
+        page.insert_text((66, 90), "SYSTEMS", fontsize=20)
+        page.insert_text((600, 90), f"0{i + 1} / 06", fontsize=20)
+        page.insert_text((66, 360), "Concrete architecture change", fontsize=38)
+        page.insert_text((66, 440), "Measured queue latency after removing duplicate writes in production.", fontsize=18)
+        cue = "Leave a comment" if i == 5 else "Swipe"
+        page.insert_text((66, 955), cue, fontsize=16)
+
+    pdf_bytes = doc.tobytes()
+    doc.close()
+    res = validate_pdf_structure(pdf_bytes)
+    assert res["footer_collisions"] == []
+
+
+def test_metric_slide_preserves_bullets():
+    from src.carousel_renderer import compose_slide, get_carousel_strings
+    from src.design_systems import EDITORIAL
+
+    html_out = compose_slide(
+        slide={
+            "category": "IMPACT",
+            "title": "42%",
+            "body": "Lower memory footprint.\n- Removed duplicate cache layer\n- Added bounded TTL eviction",
+        },
+        idx=3,
+        total=6,
+        system=EDITORIAL,
+        strings=get_carousel_strings("en"),
+        project="example-org/sample-repo",
+        github_user="sample-user",
+    )
+    assert '<div class="items">' in html_out
+    assert "Removed duplicate <strong>cache</strong> layer" in html_out
+    assert "Added bounded TTL eviction" in html_out

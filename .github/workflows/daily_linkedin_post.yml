@@ -44,7 +44,7 @@ on:
 
 jobs:
   generate-and-notify:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       actions: read
@@ -129,7 +129,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('requirements.txt') }}
+          key: playwright-ubuntu-24.04-${{ hashFiles('requirements.txt') }}
 
       - name: Instalar Chromium
         if: steps.guard.outputs.skip != 'true'
@@ -144,7 +144,7 @@ jobs:
       - name: Instalar Hyperframes CLI
         if: steps.guard.outputs.skip != 'true'
         run: |
-          npm install -g hyperframes
+          npm install -g hyperframes@0.10.52
           hyperframes telemetry disable || true
 
       - name: Instalar FFmpeg (Codificación de Video MP4)
@@ -153,8 +153,12 @@ jobs:
 
       - name: Despertar bot de Render (Keep-Alive)
         if: steps.guard.outputs.skip != 'true'
+        env:
+          RENDER_KEEPALIVE_URL: ${{ vars.RENDER_KEEPALIVE_URL }}
         run: |
-          curl -s -m 15 https://autolinkedinpost.onrender.com || true
+          if [ -n "$RENDER_KEEPALIVE_URL" ]; then
+            curl -s -m 15 "$RENDER_KEEPALIVE_URL" || true
+          fi
 
       - name: Ejecutar generador
         if: steps.guard.outputs.skip != 'true'

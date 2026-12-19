@@ -77,7 +77,7 @@ def main():
     parser.add_argument(
         "--model",
         type=str,
-        default=os.getenv("LLM_MODEL") or os.getenv("GEMINI_MODEL"),
+        default=os.getenv("LLM_MODEL"),
         help="Modelo específico de LLM a utilizar.",
     )
     parser.add_argument(
@@ -117,12 +117,12 @@ def main():
         "--video-theme",
         type=str,
         default=os.getenv("VIDEO_THEME"),
-        help="Sistema de diseño para el video (terminal, swiss, editorial, blueprint). Si se omite, rota automáticamente.",
+        help="Sistema de diseño para el video (editorial, terminal, swiss, blueprint, monograph, linear). Si se omite, rota automáticamente.",
     )
     args = parser.parse_args()
 
     provider = args.provider or detect_provider()
-    model_name = args.model
+    model_name = args.model or (os.getenv("GEMINI_MODEL") if provider.strip().lower() == "gemini" else None)
 
     print(f"[INFO] Proveedor LLM detectado: {provider.upper()}")
 

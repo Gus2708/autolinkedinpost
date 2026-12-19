@@ -137,3 +137,95 @@ def test_generate_technical_video_mocked_success(tmp_path):
         assert result["theme_name"] == "Swiss Grid"
         assert result["video_bytes"] is not None
         assert len(result["video_bytes"]) > 0
+
+
+def test_extract_storyboard_has_no_fabricated_metrics_or_private_leaks():
+    storyboard = extract_technical_storyboard(
+        project_name="example-org/whatsapp-helper",
+        commits=["fix(rag): prevent duplicate recovery messages in queue"],
+        language="en",
+        theme_id="terminal",
+    )
+    blob = " ".join(
+        [
+            storyboard.headline,
+            storyboard.problem_detail,
+            storyboard.outro_title,
+            storyboard.takeaway,
+            *[s["name"] + " " + s["desc"] for s in storyboard.architecture_steps],
+            *[m["value"] + " " + m["label"] for m in storyboard.metrics],
+        ]
+    ).lower()
+    for forbidden in ("5,000+ skus", "5.000+ skus", "94.8%", "400ms", "68ms", "-82%", "supabase pgvector", "n8n"):
+        assert forbidden not in blob
+
+
+def test_video_composition_has_non_overlapping_clips_fonts_and_contrast():
+    import html as html_lib
+    from src.design_systems import BLUEPRINT, MONOGRAPH, LINEAR
+
+    storyboard = extract_technical_storyboard(
+        project_name="example-org/sample-repo",
+        commits=["perf(api): reduce payload size by 35%"],
+        language="en",
+        theme_id="terminal",
+    )
+    html_term = generate_video_composition_html(storyboard, TERMINAL, duration=24.0)
+    assert "window.__timelines = window.__timelines || {};" in html_term
+    assert "GUARDAR POST" not in html_term
+    assert "DESLIZÁ" not in html_term
+    assert ".ts</span>" not in html_term
+    assert "github.com/github.com" not in html_term
+    assert html_lib.escape(TERMINAL.fonts_url) in html_term
+
+    # Track 0 clips must be contiguous and non-overlapping
+    import re
+    clips = re.findall(r'data-start="([0-9.]+)" data-duration="([0-9.]+)" data-track-index="0"', html_term)
+    assert len(clips) == 4
+    prev_end = 0.0
+    for start_s, dur_s in clips:
+        start, dur = float(start_s), float(dur_s)
+        assert start >= prev_end - 1e-6
+        prev_end = start + dur
+
+    # Light theme chrome uses dark translucent borders instead of invisible white
+    html_mono = generate_video_composition_html(storyboard, MONOGRAPH, duration=24.0)
+    assert "rgba(15, 23, 42, 0.06)" in html_mono
+    assert html_lib.escape(MONOGRAPH.fonts_url) in html_mono
+
+    # Verify blueprint and linear load their real Google Fonts
+    assert html_lib.escape(BLUEPRINT.fonts_url) in generate_video_composition_html(storyboard, BLUEPRINT, duration=24.0)
+    assert html_lib.escape(LINEAR.fonts_url) in generate_video_composition_html(storyboard, LINEAR, duration=24.0)
+
+
+def test_generate_technical_video_falls_back_when_ffmpeg_bake_fails(tmp_path):
+    out_dir = tmp_path / "video_bake_fail"
+    raw_video = out_dir / "raw_video.mp4"
+    final_video = out_dir / "video.mp4"
+    poster_img = out_dir / "poster.jpg"
+
+    def side_effect(cmd, **kwargs):
+        os.makedirs(out_dir, exist_ok=True)
+        proc = MagicMock()
+        if "render" in cmd:
+            raw_video.write_bytes(b"RAW_VALID_MP4_BYTES")
+            proc.returncode = 0
+        elif "poster.jpg" in str(cmd):
+            poster_img.write_bytes(b"JPEG_BYTES")
+            proc.returncode = 0
+        else:
+            # Simulate ffmpeg writing 0-byte corrupt output and failing
+            final_video.write_bytes(b"")
+            proc.returncode = 1
+            proc.stderr = "ffmpeg error"
+        return proc
+
+    with patch("subprocess.run", side_effect=side_effect):
+        res = generate_technical_video(
+            project_name="example-org/sample-repo",
+            commits=["feat: add check"],
+            theme_id="terminal",
+            output_dir=str(out_dir),
+        )
+        assert res["success"] is True
+        assert res["video_bytes"] == b"RAW_VALID_MP4_BYTES"

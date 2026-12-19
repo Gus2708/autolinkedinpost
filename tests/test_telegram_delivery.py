@@ -153,3 +153,25 @@ class TestCarouselFailureIsReported:
         enviados = self._capturar_envios(monkeypatch)
         self._entregar(pdf_bytes=None, pdf_qc={}, carousel_script="")
         assert not any("no se pudo generar" in m.lower() for m in enviados)
+
+    def test_warning_is_sent_even_when_video_succeeds(self, monkeypatch):
+        enviados = self._capturar_envios(monkeypatch)
+        captured_video = {}
+
+        def fake_video(**kwargs):
+            captured_video.update(kwargs)
+            enviados.append("<<VIDEO>>")
+            return True
+
+        monkeypatch.setattr("src.telegram_notifier.send_telegram_video", fake_video)
+        self._entregar(
+            pdf_bytes=None,
+            pdf_qc={"generation_failed": True, "failure_reason": "Render crash"},
+            video_bytes=b"FAKE_MP4",
+            video_metadata={"theme_name": "Terminal", "duration": 24.0},
+        )
+        aviso = "\n".join(enviados)
+        assert "no se pudo generar" in aviso.lower()
+        assert "Render crash" in aviso
+        assert "<<VIDEO>>" in enviados
+        assert captured_video["duration"] == 24

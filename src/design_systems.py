@@ -699,7 +699,7 @@ MONOGRAPH = DesignSystem(
     color: var(--accent);
 }
 .sys-monograph .eyebrow::before {
-    content: "arXiv:2608 • ";
+    content: "TECH NOTE • ";
     color: var(--ink-soft);
     font-weight: 400;
 }

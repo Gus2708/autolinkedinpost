@@ -205,6 +205,19 @@ class TestHumanizerQcEndToEndIntegration:
         assert "overall_score" in qc_meta
 
 
+def test_section11_word_boundaries_catch_punctuation_and_line_edges():
+    from src.humanizer_qc import audit_text_humanizer_qc
+
+    es_res = audit_text_humanizer_qc("Robusto, de última generación.", language="es")
+    assert es_res["violations_count"] >= 1
+    assert any("robusto" in str(v.get("pattern", "")).lower() for v in es_res["violations"])
+
+    en_res = audit_text_humanizer_qc("Overall, it is robust.", language="en")
+    assert en_res["violations_count"] >= 2
+    en_res_delve = audit_text_humanizer_qc("Delve into the queue.", language="en")
+    assert en_res_delve["violations_count"] >= 1
+
+
 
 
 

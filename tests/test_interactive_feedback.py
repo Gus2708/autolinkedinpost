@@ -674,3 +674,206 @@ def test_handle_approval_callback_publish_with_video_mp4():
         assert any('video' in str(call).lower() for call in mock_tg.call_args_list)
 
 
+def test_build_approval_keyboard_video_button_variants():
+    from src.telegram_notifier import build_approval_keyboard
+
+    # Case 1: has_video=False -> Generar Video
+    kb_no_vid = build_approval_keyboard("owner/repo", draft_id="draft_123", has_video=False)
+    assert len(kb_no_vid["inline_keyboard"]) == 2
+    vid_btn_1 = kb_no_vid["inline_keyboard"][1][0]
+    assert vid_btn_1["text"] == "🎬 Generar Video"
+    assert vid_btn_1["callback_data"] == "vid_draft_123"
+    assert len(vid_btn_1["callback_data"].encode("utf-8")) <= 64
+
+    # Case 2: has_video=True -> Regenerar Video
+    kb_with_vid = build_approval_keyboard("owner/repo", draft_id="draft_123", has_video=True)
+    vid_btn_2 = kb_with_vid["inline_keyboard"][1][0]
+    assert vid_btn_2["text"] == "🎬 Regenerar Video"
+    assert vid_btn_2["callback_data"] == "vid_draft_123"
+
+
+def test_handle_video_callback_success(tmp_path, monkeypatch):
+    import bot
+    from unittest.mock import MagicMock, patch
+
+    chat_id = 1001
+    bot.USER_DRAFTS_CACHE[chat_id] = {
+        "repo_name": "test/video-proj",
+        "post": "Post content for project",
+        "carousel_script": "Slide 1...",
+        "language": "es",
+    }
+
+    dummy_video_bytes = b"\x00\x00\x00\x20ftypmp42" + b"\x00" * 50
+    mock_video_res = {
+        "success": True,
+        "video_bytes": dummy_video_bytes,
+        "theme_name": "Swiss Grid",
+        "duration": 22.0,
+    }
+
+    with patch("bot.telegram_api_request") as mock_tg, \
+         patch("bot.generate_technical_video", return_value=mock_video_res) as mock_gen, \
+         patch("bot.send_telegram_video", return_value=True) as mock_send_vid:
+
+        bot.handle_video_callback(
+            bot_token="token_xyz",
+            chat_id=chat_id,
+            callback_id="cb_vid_1",
+            target_id="test_video-proj",
+            message_text="Proyecto [1/1]: test/video-proj\n<pre>Post content</pre>",
+        )
+
+        mock_gen.assert_called_once()
+        assert mock_gen.call_args.kwargs["project_name"] == "test/video-proj"
+
+        mock_send_vid.assert_called_once()
+        call_kwargs = mock_send_vid.call_args.kwargs
+        assert call_kwargs["video_bytes"] == dummy_video_bytes
+        assert "video_test_video-proj.mp4" in call_kwargs["filename"]
+        assert "Swiss Grid" in call_kwargs["caption"]
+
+        # Cache must be updated with video_bytes
+        assert bot.USER_DRAFTS_CACHE[chat_id].get("video_bytes") == dummy_video_bytes
+
+
+def test_handle_video_callback_failure(monkeypatch):
+    import bot
+    from unittest.mock import patch
+
+    chat_id = 1002
+    bot.USER_DRAFTS_CACHE[chat_id] = {
+        "repo_name": "test/fail-proj",
+        "post": "Post text",
+    }
+
+    mock_fail_res = {
+        "success": False,
+        "error": "Hyperframes CLI timeout",
+    }
+
+    with patch("bot.telegram_api_request") as mock_tg, \
+         patch("bot.generate_technical_video", return_value=mock_fail_res), \
+         patch("bot.send_telegram_video") as mock_send_vid:
+
+        bot.handle_video_callback(
+            bot_token="token_xyz",
+            chat_id=chat_id,
+            callback_id="cb_fail",
+            target_id="test_fail-proj",
+        )
+
+        mock_send_vid.assert_not_called()
+        # Must notify user about failure
+        fail_calls = [c for c in mock_tg.call_args_list if "No se pudo generar el video" in str(c)]
+        assert len(fail_calls) > 0
+
+
+def test_handle_callback_query_routes_vid(monkeypatch):
+    import bot
+    from unittest.mock import MagicMock, patch
+
+    mock_handle_vid = MagicMock()
+    monkeypatch.setattr("bot.handle_video_callback", mock_handle_vid)
+
+    cb_query = {
+        "id": "cb_query_999",
+        "chat_instance": "inst_1",
+        "message": {
+            "chat": {"id": 12345},
+            "message_id": 44,
+            "text": "Proyecto [1/1]: my/repo\n<pre>Hello</pre>",
+        },
+        "data": "vid_draft_555",
+    }
+
+    bot.handle_callback_query(
+        bot_token="bot_token_test",
+        callback_query=cb_query,
+        chat_id_auth=None,
+    )
+
+    mock_handle_vid.assert_called_once()
+    assert mock_handle_vid.call_args.kwargs["target_id"] == "draft_555"
+    assert mock_handle_vid.call_args.kwargs["chat_id"] == 12345
+
+
+def test_refine_post_with_feedback_respects_generate_llm_text_signature(monkeypatch):
+    import inspect
+    from src.llm_client import generate_llm_text
+    from src.post_generator import refine_post_with_feedback
+
+    sig = inspect.signature(generate_llm_text)
+    captured_kwargs = {}
+
+    def strict_mock(*args, **kwargs):
+        # Raises TypeError immediately if any invalid kwarg (like model_name or timeout) is passed
+        sig.bind(*args, **kwargs)
+        captured_kwargs.update(kwargs)
+        return "Refined clean post.", "mock-model"
+
+    monkeypatch.setattr("src.post_generator.generate_llm_text", strict_mock)
+    res = refine_post_with_feedback(
+        original_post="Original post",
+        user_feedback="Make it sharper",
+        repo_name="example-org/sample-repo",
+        model_name="anthropic/claude-sonnet-5",
+        language="en",
+        provider="openrouter",
+    )
+    assert res["post"] == "Refined clean post."
+    assert captured_kwargs["model"] == "anthropic/claude-sonnet-5"
+    assert "model_name" not in captured_kwargs
+    assert "timeout" not in captured_kwargs
+
+
+def test_handle_feedback_message_invalidates_stale_publora_draft(monkeypatch):
+    import bot
+    from unittest.mock import MagicMock
+
+    chat_id = 987654
+    bot.AWAITING_FEEDBACK_CACHE[chat_id] = {
+        "repo_name": "example-org/sample-repo",
+        "post": "Old post",
+        "draft_id": "stale_draft_001",
+        "language": "en",
+    }
+
+    fake_selector = MagicMock()
+    fake_selector.active_backend = "publora"
+    fake_selector.create_draft.return_value = {"id": "fresh_draft_002"}
+
+    monkeypatch.setattr("bot.BackendSelector", lambda: fake_selector)
+    monkeypatch.setattr("bot.telegram_api_request", lambda *a, **kw: {"ok": True})
+    monkeypatch.setattr(
+        "bot.refine_post_with_feedback",
+        lambda **kw: {"post": "New refined post", "used_model": "mock-model", "humanizer_qc": {"passed": True, "overall_score": 5.0}},
+    )
+    sent = {}
+    monkeypatch.setattr("bot.send_single_project_draft", lambda **kw: sent.update(kw) or True)
+
+    bot.handle_user_text_message("tok", chat_id, "Tighten the hook")
+    assert bot.USER_DRAFTS_CACHE[chat_id]["draft_id"] == "fresh_draft_002"
+    assert bot.USER_DRAFTS_CACHE[chat_id]["post"] == "New refined post"
+    assert sent["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "publi_draft_fresh_draft_002"
+    bot.USER_DRAFTS_CACHE.pop(chat_id, None)
+
+
+def test_handle_video_callback_reports_missing_system_tools(monkeypatch):
+    import bot
+
+    messages = []
+    monkeypatch.setattr("bot.shutil.which", lambda name: None)
+    monkeypatch.setattr(
+        "bot.telegram_api_request",
+        lambda token, method, payload=None: messages.append((method, payload)) or {"ok": True},
+    )
+
+    bot.handle_video_callback("tok", 111, "cb1", "example-org_sample-repo")
+    assert any(
+        m == "sendMessage" and "no está disponible en este entorno" in p.get("text", "")
+        for m, p in messages
+    )
+
+
+
